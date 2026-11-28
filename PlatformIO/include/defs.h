@@ -84,12 +84,12 @@ constexpr int pinWake_LIN = 18;             // LIN_WAKE -> Q3 -> LIN_NWAKE (pad 
 constexpr int pinCS_LIN = 15;               // LIN_CS -> U1/U2 NSLP (pad 8)  (was 19)
 #else
 // V1/V2 boards: ESP32 DevKit V1. Unchanged from V1.05.
-constexpr int pinTX_LINSteeringWheel = 17;
-constexpr int pinRX_LINSteeringWheel = 16;
-constexpr int pinTX_LINchassis = 23;
-constexpr int pinRX_LINchassis = 22;
-constexpr int pinWake_LIN = 18;
-constexpr int pinCS_LIN = 19;
+constexpr int pinTX_LINSteeringWheel = 20;
+constexpr int pinRX_LINSteeringWheel = 21;
+constexpr int pinTX_LINchassis = 26;
+constexpr int pinRX_LINchassis = 27;
+constexpr int pinWake_LIN = 22;
+constexpr int pinCS_LIN = 25;
 #endif
 
 constexpr uint8_t linLightID = 0x0D;
@@ -105,6 +105,7 @@ constexpr uint32_t btnDebounce = 1000;
 constexpr int pinCAN_RX = 13;       // CHASSIS_RX <- U5 TCAN1044 RXD (pad 21)
 constexpr int pinCAN_TX = 14;       // CHASSIS_TX -> U5 TXD (pad 22)
 constexpr int pinOnboardLed = 2;    // ESP_LED -> R21 -> LED_ESP -> GND (pad 38, active HIGH)
+constexpr int pinStatusLed = 32;
 
 constexpr int pinAuxLight = 7;      // ESP_ANALOG_LIGHT <- U6 Schmitt buffer (pad 7)   (was 39)
 
@@ -117,6 +118,7 @@ constexpr int pinPNP = 21;          // ESP_TRANS -> R7 -> Q2 -> Q1 high-side (pa
 constexpr int pinCAN_RX = 13;
 constexpr int pinCAN_TX = 14;
 constexpr int pinOnboardLed = 2;
+constexpr int pinStatusLed = 32;
 
 constexpr int pinAuxLight = 39;
 

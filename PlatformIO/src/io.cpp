@@ -98,6 +98,9 @@ void setupPins() {
   digitalWrite(resistorInc, HIGH);
   digitalWrite(resistorCS, HIGH);
 
+  pinMode(pinStatusLed, OUTPUT);
+  digitalWrite(pinStatusLed, LOW);  // On initially
+
   radioResistor.begin(resistorInc, resistorUD, resistorCS);
   // Idle HIGH: hold the wiper at maximum resistance so the stereo stays
   // responsive. Commanded resistances momentarily toggle DOWN from here.
