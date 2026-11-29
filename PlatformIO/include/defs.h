@@ -122,11 +122,11 @@ constexpr int pinStatusLed = 32;
 
 constexpr int pinAuxLight = 39;
 
-constexpr int resistorUD = 25;
-constexpr int resistorInc = 26;
-constexpr int resistorCS = 27;
+constexpr int resistorUD = 4;
+constexpr int resistorInc = 5;
+constexpr int resistorCS = 7;
 
-constexpr int pinPNP = 21;
+constexpr int pinPNP = 8;
 #endif
 constexpr uint8_t FLAG_ACTIVATES_PNP      = 0x01;  // bit 0: trigger PNP output when pressed
 constexpr uint8_t FLAG_LATCH              = 0x02;  // bit 1: latch on press, clear on next press — applies to PNP, CAN and LIN outputs
