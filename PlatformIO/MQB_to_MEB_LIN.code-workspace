@@ -1,0 +1,23 @@
+{
+	"folders": [
+		{
+			"path": "../../../../../../home_rf_network/code/esp32/ESP32-RS485-Bridge-main"
+		},
+		{
+			"name": "Battery-Emulator",
+			"path": "../../../../../../ev_conversion/software/github/Battery-Emulator"
+		},
+		{
+			"name": "esp32-web-interface",
+			"path": "../../../../../../ev_conversion/software/github/esp32-web-interface"
+		},
+		{
+			"path": ".."
+		},
+		{
+			"name": "PlatformIO",
+			"path": "."
+		}
+	],
+	"settings": {}
+}
