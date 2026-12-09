@@ -53,6 +53,7 @@ extern volatile bool passthruEnabled;
 
 extern volatile bool dsgPaddleUp;
 extern volatile bool dsgPaddleDown;
+extern volatile uint32_t graOtherSenderMs;  // millis() when a 0x38A from another module (a real gateway) last arrived, 0 = never
 extern bool buttonFound;
 
 extern ButtonMapping buttonMappings[kMaxButtonMappings];
@@ -79,6 +80,25 @@ extern volatile uint32_t charismaPressMs;       // millis() of the last press (0
 
 // CAN bus speed in kbit/s (100/125/250/500). Applied at boot only.
 extern volatile uint16_t canBitrateKbit;
+
+// CAN button output format (V1.22). FORBES = the controller's own 8-byte
+// bitmask on canBroadcastId (each row's CAN byte / bit). VW_RADIO = what a
+// PQ VW's (Mk5 / Mk6 Golf) steering wheel puts on the 100 kbit/s
+// infotainment CAN for the radio: ID 0x5C1, 4 bytes "code 00 00 60", repeated
+// while held - code = the row's To car code, which on a PQ wheel is the
+// wheel's own code (Prev 03, Next 02, Vol+ 06, Vol- 07, Return 29, Phone 1A,
+// Mic 2A). Source: github.com/AxesOfEvil/VW_MkVI_Dynaudio (sniffed on a
+// Mk6 GTI), for aftermarket radio interfaces such as the InCarTec INT-066 /
+// Aerpro HRIVW2 (customer James Reynolds, OBD Works: Mk6 wheel in a T5).
+constexpr uint8_t CAN_MODE_FORBES   = 0;
+constexpr uint8_t CAN_MODE_VW_RADIO = 1;
+constexpr uint8_t CAN_MODE_MAX      = CAN_MODE_VW_RADIO;
+constexpr uint32_t VW_RADIO_BUTTON_ID = 0x5C1;
+constexpr uint32_t VW_RADIO_IGNITION_ID = 0x2C3;  // byte 0 bit 0 = ignition on (same source, unconfirmed)
+extern volatile uint8_t canOutputMode;
+extern volatile bool    canVwIgnition;   // VW_RADIO: also send 0x2C3 = 01 (isolated bus only)
+extern volatile uint8_t  vwRadioCode;    // code of the row held now (0 = none)
+extern volatile uint32_t vwRadioUntilMs; // millis() until which it counts as held
 // TX statistics from twaiSendStandardFrame(): queued vs refused by the driver.
 extern volatile uint32_t canTxAccepted;
 extern volatile uint32_t canTxRefused;
@@ -146,8 +166,65 @@ inline bool isRollerDelta(int8_t d) { return d < 0 || d == 2 || d == 3; }
 // PQ wheels don't require this. See mqbActByte1..3.
 constexpr uint8_t WHEEL_PROTOCOL_PQ  = 0;
 constexpr uint8_t WHEEL_PROTOCOL_MQB = 1;
-constexpr uint8_t WHEEL_PROTOCOL_MEB = 2;
+// Audi wheels on LIN 1.3 (classic checksum): button frame 0x30, 6 data bytes,
+// not 0x0E. Decoded into an MQB-shaped frame on arrival (see decodeAudiFrame()
+// in LIN.cpp), so everything downstream (Learn, rows, rollers, chassis
+// shaping) treats it as an MQB wheel.
+constexpr uint8_t WHEEL_PROTOCOL_AUDI = 2;
+// Wheel profiles added in V1.12 (sources: docs/wheel-protocol-research.md).
+// Every one except NSF is decoded into an MQB-shaped frame, so the mapping
+// table, Learn, rollers and chassis shaping treat it as an MQB-family wheel.
+constexpr uint8_t WHEEL_PROTOCOL_NSF      = 3;  // VW Up! / Skoda Citigo / Seat Mii: PQ frame, 2-byte 0x0D
+constexpr uint8_t WHEEL_PROTOCOL_VOLVO_P1 = 4;  // V50/S40/C30/C70: 9600, classic, 0x20 x 4 bytes, bits
+constexpr uint8_t WHEEL_PROTOCOL_VOLVO_P3 = 5;  // V40 2012+, S60/V60/XC60 2011-18: 9600, classic, 0x30 + 0x20
+constexpr uint8_t WHEEL_PROTOCOL_BMW_KBUS = 6;  // E-series / Mini R5x MFL: K-bus 9600 8E1, listen only
+constexpr uint8_t WHEEL_PROTOCOL_CUSTOM   = 7;  // everything set by hand (customWheel)
+constexpr uint8_t WHEEL_PROTOCOL_MAX  = WHEEL_PROTOCOL_CUSTOM;
 extern volatile uint8_t wheelProtocol;
+
+// Frame-family of the selected wheel for the code paths that read the raw
+// LIN 2.x frame (rotary byte = PQ absolute position vs MQB delta, chassis
+// shaping): the NSF wheel sends a PQ frame; every decoded profile is MQB-shaped.
+inline bool wheelIsPqFamily()
+{
+  return wheelProtocol == WHEEL_PROTOCOL_PQ || wheelProtocol == WHEEL_PROTOCOL_NSF;
+}
+// Wheels that speak VW's own 0x0D / 0x0E / 0x0F / 0x3A set.
+inline bool wheelIsVwLin2()
+{
+  return wheelProtocol == WHEEL_PROTOCOL_PQ || wheelProtocol == WHEEL_PROTOCOL_MQB ||
+         wheelProtocol == WHEEL_PROTOCOL_NSF;
+}
+
+// ---- Custom wheel profile (WHEEL_PROTOCOL_CUSTOM) ----
+// Everything a LIN wheel can differ in, set from the UI, so a newly captured
+// wheel can be supported without a firmware update. Persisted as one NVS blob
+// ("custWheel"); `version` guards the layout.
+constexpr uint8_t WHEEL_CHK_ENHANCED = 0;   // LIN 2.x
+constexpr uint8_t WHEEL_CHK_CLASSIC  = 1;   // LIN 1.x
+constexpr uint8_t WHEEL_CHK_AUTO     = 2;   // whichever the wheel's answer validates under
+constexpr uint8_t WHEEL_DEC_CODE_BYTE = 0;  // one byte carries the button code (VW-style)
+constexpr uint8_t WHEEL_DEC_BITS      = 1;  // one bit per button (Volvo-style)
+constexpr uint8_t kCustomWheelVersion = 1;
+struct CustomWheelConfig {
+  uint8_t  version;
+  uint16_t baud;            // 9600 / 10417 / 19200
+  uint8_t  checksum;        // WHEEL_CHK_*
+  uint8_t  decoder;         // WHEEL_DEC_*
+  uint8_t  codeByte;        // WHEEL_DEC_CODE_BYTE: data byte holding the code (0-7)
+  uint8_t  rollerByte;      // WHEEL_DEC_CODE_BYTE: byte with a signed-nibble scroll movement, 0xFF none
+  uint8_t  btnId[2];        // button frames polled, 0xFF = unused
+  uint8_t  btnLen[2];       // their data lengths, 0 = find out from the answer
+  uint8_t  lightId;         // master frame sent to the wheel (backlight / wake), 0xFF none
+  uint8_t  lightLen;        // 1-8
+  uint8_t  lightData[8];    // its bytes
+  uint8_t  lightBrightByte; // byte replaced by the current brightness, 0xFF none
+  uint8_t  lightBrightMax;  // value that byte takes at full brightness
+  uint16_t lightEveryMs;    // send interval (100-2000)
+};
+extern CustomWheelConfig customWheel;
+void resetCustomWheel();
+void sanitiseCustomWheel();  // clamp every field into range
 
 // MQB 0x0D backlight activation bytes 1..3 (byte 0 is live brightness). Known
 // working sets: older MQB = 0xFF/0x00/0x00; MQB Evo = 0x81/0x64/0x40.
@@ -164,10 +241,33 @@ extern volatile uint8_t mqbActByte3;
 // output (bytes 0/4 left at 0) and is the default so nobody's working setup
 // changes; PQ is new, additive behaviour — see buildChassisButtonFrame() in
 // LIN.cpp, modelled on github.com/Dimka8901/MQB-MFSW-PQ25's mqbToPq().
+//
+// MEB (ID.3 / ID.4 / ID.7 / ID. Buzz) sends and expects the same frame layout as
+// MQB — the 0x0E button frames captured from an MQB wheel in an ID.4 (PR #2,
+// waldo22) are laid out exactly like MQB — so the firmware treats MEB exactly
+// like MQB everywhere (LIN.cpp only ever tests for PQ). The only difference is in the button
+// codes: pre-2024 MEB cars ignore Previous/Next (0x16/0x15) and use Up/Down
+// (0x04/0x05) instead. That lives in the web UI's code table, not here.
 constexpr uint8_t CHASSIS_PROTOCOL_PQ  = 0;
 constexpr uint8_t CHASSIS_PROTOCOL_MQB = 1;
 constexpr uint8_t CHASSIS_PROTOCOL_MEB = 2;
+// VAG LIN 1.3 car (V1.17, for a newer wheel in an Audi A8 D3). The car is the
+// LIN master and asks for the wheel's OWN frames, in the LIN 1.3 shape with
+// the classic checksum: 0x30 (6 bytes) and 0x21 (2 bytes). It also publishes
+// 0x01 (2 bytes) and 0x10 (3 bytes, lane-assist vibration). Nothing here is
+// 0x0D / 0x0E. See encodeLin13ChassisFrame() in LIN.cpp.
+constexpr uint8_t CHASSIS_PROTOCOL_LIN13 = 3;
+constexpr uint8_t CHASSIS_PROTOCOL_MAX = CHASSIS_PROTOCOL_LIN13;
 extern volatile uint8_t chassisProtocol;
+
+// millis() of the last heated-wheel button press seen on a VW wheel's 0x3A
+// (byte 1 flips FF <-> FE per press: the RS6 wheel has no button code for it).
+// 0 = none yet. Turned into a held heater button for a LIN 1.3 car.
+extern volatile uint32_t wheelHeaterPressMs;
+// LIN 1.3 chassis (A8 D3): steps subtracted from the rim temperature sent to
+// the car (0x30 d5), so it heats warmer. 0 = as measured. NVS "heatOfs".
+constexpr uint8_t HEATER_TEMP_OFFSET_MAX = 15;
+extern volatile uint8_t heaterTempOffset;
 
 extern volatile uint8_t latestLinButtonId;
 extern volatile uint32_t latestLinButtonTimestamp;
@@ -193,6 +293,23 @@ extern uint8_t lastAccInFrame[8];
 extern uint8_t lastTempInFrame[8];
 extern uint8_t lastAccInLen;
 extern uint8_t lastTempInLen;
+
+// Heated-wheel temperature, raw, for the Diagnostics "Wheel Heater Sensor"
+// card. Sources: a VAG LIN 1.3 wheel's 0x30 byte 5 (A8 D3: rose under a hair
+// dryer, FF with the sensor unplugged) or a VW wheel's 0x3A byte 0 (RS6 C6:
+// rose with the heater on). Both read about 0x46 in a 21 C room. Min/max are
+// since boot and leave out FF. wheelTempMs = millis() of the last good frame,
+// 0 = none yet. wheelHeaterByte = 0x3A byte 1 (RS6: FE while heating).
+constexpr uint8_t WHEEL_TEMP_SRC_NONE  = 0;
+constexpr uint8_t WHEEL_TEMP_SRC_LIN13 = 1;  // 0x30 byte 5
+constexpr uint8_t WHEEL_TEMP_SRC_0X3A  = 2;  // 0x3A byte 0
+extern volatile uint8_t  wheelTempRaw;
+extern volatile uint8_t  wheelTempMin;
+extern volatile uint8_t  wheelTempMax;
+extern volatile uint8_t  wheelTempSrc;
+extern volatile uint8_t  wheelHeaterByte;
+extern volatile uint32_t wheelTempMs;
+void noteWheelTemp(uint8_t raw, uint8_t src);
 
 extern volatile bool learnActive;
 extern volatile uint8_t learnTarget;
@@ -248,6 +365,7 @@ extern LogEntry          logBuffer[kLogLineCount];
 extern volatile uint32_t logWriteIndex;  // monotonically increasing
 
 void logLine(const char* fmt, ...);
+void clearLog();
 
 // ---------------------------------------------------------------------------
 // CAN monitor — its own ring buffer, deliberately NOT the logLine() one. A

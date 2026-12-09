@@ -216,8 +216,36 @@ static void steeringWheelLinTask(void* parameter) {
   (void)parameter;
 
   TickType_t lastWakeTime = xTaskGetTickCount();
+  TickType_t nextCycle = lastWakeTime;
 
   while (1) {
+    // Wheel profile: LIN1 speed / format (19200 VW, 9600 Volvo, 8E1 K-bus...).
+    serviceWheelBus();
+
+    // Passthru with a car on LIN2: LIN1 just mirrors the car's schedule, frame
+    // for frame (servicePassthruRelay() in LIN.cpp). Runs every 1 ms so the
+    // wheel is asked / told promptly; none of the normal cycle below runs.
+    if (servicePassthruRelay()) {
+      vTaskDelay(pdMS_TO_TICKS(1));
+      lastWakeTime = xTaskGetTickCount();
+      continue;
+    }
+
+    // Normal mode (V1.25): every frame the car asks the wheel for is read
+    // again the moment the car has taken the last one (serviceWheelDemand(),
+    // see CarSlot in LIN.cpp) - one wheel answer per car ask, so the frames'
+    // rolling counters move on as the car expects. This loop then runs every
+    // 1 ms; the rest of the cycle below still runs every linPause (100 ms).
+    const bool demand = serviceWheelDemand();
+    if (demand) {
+      lastWakeTime = xTaskGetTickCount();
+      if ((int32_t)(lastWakeTime - nextCycle) < 0) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        continue;
+      }
+      nextCycle = lastWakeTime + pdMS_TO_TICKS(linPause);
+    }
+
     // --- Light frame (0x0D) ---
     // Reading the chassis/BCM light frame itself now happens continuously in
     // chassisLinListenerTask() (serviceChassisLinBus()), not here — see that
@@ -238,22 +266,54 @@ static void steeringWheelLinTask(void* parameter) {
     // --- Button frame (0x0E) — wheel sends here; in Passthru Mode the reply
     // to the chassis/BCM happens reactively in chassisLinListenerTask(), not
     // from sendButtonLINFrame() below (which is a no-op in that mode) ---
+    // (Frames the car is asking for itself are read on demand instead.)
+    const bool buttonByCar = carDrivesFrame(linButtonInId);
     steeringWheelLIN.handler();
-    getButtonState();
-    if (linAccInId != 0) {
-      getAccButtonState();  // acc buttons merge into the same output pipeline
+    if (!buttonByCar) {
+      getButtonState();
     }
-    // Temperature is informational only — poll ~once per second to avoid adding
-    // a per-cycle blocking transaction that would slow button response.
     static uint8_t tempPollDivider = 0;
-    if (linTempInId != 0 && ++tempPollDivider >= 10) {
-      tempPollDivider = 0;
-      getTemperatureState();
+    if (wheelProtocol == WHEEL_PROTOCOL_AUDI) {
+      // An Audi wheel has no 0x0F / 0x3A frames (each poll would just time out
+      // and delay the cycle). Its other frame, 0x21, is polled ~1 s for the LIN
+      // Monitor instead.
+      if (++tempPollDivider >= 10) {
+        tempPollDivider = 0;
+        getAudiStatusState();
+      }
+    } else if (wheelIsVwLin2()) {
+      // VW's accessory / temperature frames — only VW LIN 2.x wheels have them
+      // (the other profiles would just time out here every cycle; on the BMW
+      // K-bus a poll would even transmit onto a bus we only listen to).
+      if (linAccInId != 0 && !carDrivesFrame(linAccInId)) {
+        getAccButtonState();  // acc buttons merge into the same output pipeline
+      }
+      // Temperature: ~once per second normally. Into a LIN 1.3 car (A8 D3) its
+      // byte 1 is also the heated-wheel button, so ~every 200 ms there, or a
+      // short tap falls between two polls. A 2-byte frame, a few ms each.
+      // Likewise while an MQB/MEB car asks for 0x3A itself: it gets the wheel's
+      // frame from us (serviceChassisLinBus()), heater button included.
+      const uint8_t tempEvery =
+          (chassisProtocol == CHASSIS_PROTOCOL_LIN13 || chassisPollsTempFrame()) ? 2 : 10;
+      if (linTempInId != 0 && !carDrivesFrame(linTempInId) && ++tempPollDivider >= tempEvery) {
+        tempPollDivider = 0;
+        getTemperatureState();
+      }
     }
-    sendButtonLINFrame();
-    sendLatchedButtonOutputs();
+    if (!buttonByCar) {
+      sendButtonLINFrame();
+      sendLatchedButtonOutputs();
+    }
 
-    vTaskDelayUntil(&lastWakeTime, pdMS_TO_TICKS(linPause));
+    // Wheel detect: a requested LIN1 ID scan, or an automatic one while the
+    // button frame isn't answering (see runLinScan() in LIN.cpp).
+    serviceLinScan();
+
+    if (demand) {
+      vTaskDelay(pdMS_TO_TICKS(1));
+    } else {
+      vTaskDelayUntil(&lastWakeTime, pdMS_TO_TICKS(linPause));
+    }
   }
 }
 
@@ -393,8 +453,9 @@ void startTasks() {
   // SavvyCAN analyzer task — idles until a mode is enabled from the UI.
   setupAnalyzer();
 
-  // GRA (paddle shift) task — broadcasts continuously at 20 ms, matching DSG keepalive expectation
-  xTaskCreate(broadcastGRATask, "broadcastGRATask", 2048, nullptr, 2, nullptr);
+  // GRA (paddle shift) task — broadcasts continuously at 20 ms, matching DSG keepalive expectation.
+  // 3072 bytes of stack (was 2048): it now writes logLine() messages, which format text on the stack.
+  xTaskCreate(broadcastGRATask, "broadcastGRATask", 3072, nullptr, 2, nullptr);
 
   // CAN RX polling task — drains the TWAI receive queue continuously
   xTaskCreate([](void*) {

@@ -206,7 +206,7 @@ power_config_t powerDefaultConfig(void)
 #else
   c.cpuFreqActiveMhz = 240;
 #endif
-  c.cpuFreqReducedMhz = 80;
+  c.cpuFreqReducedMhz = 160;
 
   c.wifiModemSleepWhileOn = true;
   c.reduceWifiTxPower = true;

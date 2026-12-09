@@ -438,6 +438,20 @@ The button and accessory frames feed the same mapping pipeline, so accessory but
 exactly like the main buttons. The temperature frame is captured for the monitor only.
 Setting an ID to `00` disables polling of that frame.
 
+On the chassis side, if the car's BCM schedules the accessory frame itself (MQB/MEB cars poll
+`0x0F` as a slave-response frame, just like `0x0E`), the controller answers that header in
+normal mode with the wheel's latest `0x0F` frame, translated through the mapping table, the
+same way it answers `0x0E`. It only answers while the wheel is answering `0x0F` on LIN 1, so a
+wheel without an accessory frame still looks silent to the car. If the BCM never polls `0x0F`,
+accessory presses are merged into the `0x0E` answer instead, as before. (Passthru Mode's relay
+already passes `0x0F` through like every other ID the car asks for.)
+
+The temperature / heated-wheel frame (`0x3A`) is handled the same way: when the BCM asks for it,
+the controller answers with the wheel's latest `0x3A` frame **verbatim** (rim temperature in
+byte 0, heated-wheel button in byte 1), as long as the wheel answered it within the last 1.5 s.
+While the car is asking for it, the wheel's `0x3A` is polled every ~200 ms instead of ~1 s, so
+a short tap of the heater button isn't missed.
+
 If a wheel's buttons aren't recognised, watch the **LIN Monitor** (Diagnostics) while
 pressing them: every frame whose bytes change is logged with its ID and data, so you can
 spot the button frame and set **Button ID_LIN in** to match.

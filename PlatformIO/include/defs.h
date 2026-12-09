@@ -3,7 +3,9 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
-#include "LIN_master_HardwareSerial_ESP32.h"
+// LIN master: our own small library (lib/ForbesLin, V1.20), replacing the
+// vendored "LIN master portable". It keeps that library's type names.
+#include "ForbesLin.h"
 #include "X9C10X.h"
 
 #include <AsyncTCP.h>
@@ -14,7 +16,7 @@
 #include "ver.h"
 #include "board.h"   // MFSW_BOARD_DEVKIT / MFSW_BOARD_S3 (set by platformio.ini)
 
-#define FW_VERSION "1.08"
+#define FW_VERSION "1.25"
 
 #define enableDebug 0
 #define debugIO 0
@@ -96,6 +98,21 @@ constexpr uint8_t linLightID = 0x0D;
 constexpr uint8_t linButtonID = 0x0E;
 constexpr uint8_t linTemperatureID = 0x3A;
 constexpr uint8_t linAccButtonsID = 0x0F;
+// VAG LIN 1.3 wheels (WHEEL_PROTOCOL_AUDI): classic checksum, polled as master
+// at the same 19200 baud. Both frames are slave responses from the wheel.
+// Seen on: a customer's Audi A8 (16/11/2026); an Audi A4 2013 (forum.arduino.cc
+// thread 934599 — its dumps carry PIDs C1/61/F0 = IDs 0x01/0x21/0x30); and
+// early PQ35 Leon 1P / Octavia 2 wheels on a LIN-1.3 J527
+// (github.com/katzenberger/vag-mfsw-lin-bus-protocol).
+constexpr uint8_t audiButtonID  = 0x30;  // PID 0xF0, 6 data bytes: counter, button code, horn, rollers
+constexpr uint8_t audiButtonLen = 6;
+// PID 0x61, 2 data bytes. PQ35: byte 1 = button layout (22 Leon, 33 Octavia,
+// 03 right pod only, 30 left pod only, 00 none); A8 "23 01", A4 "64 01".
+constexpr uint8_t audiStatusID  = 0x21;
+constexpr uint8_t audiStatusLen = 2;
+// Master-published frame 0x01 (PID 0xC1, 2 bytes) that LIN 1.3 column modules
+// send in place of VW's 0x0D; see sendLightLINFrame().
+constexpr uint8_t kLin13MasterId = 0x01;
 constexpr uint16_t canButtonID = 0x1E0;
 constexpr uint32_t linBaud = 19200;
 constexpr uint32_t linPause = 100;
@@ -105,7 +122,6 @@ constexpr uint32_t btnDebounce = 1000;
 constexpr int pinCAN_RX = 13;       // CHASSIS_RX <- U5 TCAN1044 RXD (pad 21)
 constexpr int pinCAN_TX = 14;       // CHASSIS_TX -> U5 TXD (pad 22)
 constexpr int pinOnboardLed = 2;    // ESP_LED -> R21 -> LED_ESP -> GND (pad 38, active HIGH)
-constexpr int pinStatusLed = 32;
 
 constexpr int pinAuxLight = 7;      // ESP_ANALOG_LIGHT <- U6 Schmitt buffer (pad 7)   (was 39)
 
@@ -118,7 +134,6 @@ constexpr int pinPNP = 21;          // ESP_TRANS -> R7 -> Q2 -> Q1 high-side (pa
 constexpr int pinCAN_RX = 13;
 constexpr int pinCAN_TX = 14;
 constexpr int pinOnboardLed = 2;
-constexpr int pinStatusLed = 32;
 
 constexpr int pinAuxLight = 39;
 
@@ -273,7 +288,15 @@ struct ButtonMapping {
   uint8_t flags;         // bit 0: PNP, bit 1: latch, bit 2: OpenHaldex control
   uint8_t openHaldexMode; // 0-5 fixed OpenHaldex mode, 0xFF = push-to-next (used when FLAG_OPENHALDEX_CONTROL set)
   uint8_t sourceByte;    // which button-frame byte carries this button (0 = use default byte); set by Learn (e.g. 6 paddle, 7 horn)
+  // V1.21: which byte of the frame sent to the CAR carries the "To car" code
+  // (0 = the same byte as sourceByte, as up to V1.20). Learned like sourceByte,
+  // on the car side: e.g. an RS6 wheel's paddles arrive on byte 6 but an A8 D3
+  // car reads them on byte 7. Sits in what was the struct's tail padding, so
+  // the size (and the NVS "mapBlob" layout) is unchanged and older saved
+  // tables load with 0 here.
+  uint8_t carByte;
 };
+static_assert(sizeof(ButtonMapping) == 34, "ButtonMapping is stored raw in NVS (mapBlob): keep its size");
 
 enum LearnTarget : uint8_t {
   LEARN_NONE = 0,

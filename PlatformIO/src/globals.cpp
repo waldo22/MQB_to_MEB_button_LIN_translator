@@ -45,6 +45,7 @@ volatile bool passthruEnabled = false;
 
 volatile bool dsgPaddleUp = false;
 volatile bool dsgPaddleDown = false;
+volatile uint32_t graOtherSenderMs = 0;  // 0 = never seen another 0x38A sender
 bool buttonFound = false;
 
 volatile uint32_t swLinLastOkMs = 0;
@@ -65,24 +66,24 @@ volatile uint32_t lastCanRxMs = 0;
 ButtonMapping buttonMappings[kMaxButtonMappings] = {
     // {name, oldButtonId, newLinButtonId, canByteIndex, canBitIndex, resistiveOhm}
     // canByteIndex 0xFF = no CAN output for that button
-    {"Previous",           0x16, 0x04, 0,    0, 0},   // byte 0 bit 0
-    {"Next",               0x15, 0x05, 0,    1, 0},   // byte 0 bit 1
-    {"Voice/Mic",          0x19, 0x19, 0,    2, 0},   // byte 0 bit 2
-    {"Phone",              0x1C, 0x19, 0,    3, 0},   // byte 0 bit 3
-    {"Return",             0x23, 0x23, 0,    4, 0},   // byte 0 bit 4
-    {"Up",                 0x04, 0x04, 0,    5, 30},  // byte 0 bit 5
-    {"Down",               0x05, 0x05, 0,    6, 60},  // byte 0 bit 6
-    {"Source -",           0x03, 0x03, 0,    7, 0},   // byte 0 bit 7
-    {"Source +",           0x02, 0x02, 1,    0, 0},   // byte 1 bit 0
-    {"OK",                 0x07, 0x07, 1,    1, 0},   // byte 1 bit 1
-    {"Volume +",           0x10, 0x10, 1,    2, 20},  // byte 1 bit 2
-    {"Volume -",           0x11, 0x11, 1,    3, 10},  // no CAN output
-    {"Cruise Mode",        0x0C, 0x74, 1,    4, 0},   // no CAN output  (Cruise Mode sends 0x0C, toggles between ACC and standard cruise)
-    {"ACC/Travel Assist",  0x74, 0x74, 1,    5, 0},   // no CAN output  (toggles between ACC and Travel Assist)
-    {"Paddle +",           0x1E, 0x1E, 1,    6, 0},   // no CAN output  (MQB was 0x00 -- never had a code at all)
-    {"Paddle -",           0x1F, 0x1F, 1,    7, 0},   // no CAN output  (MQB was 0x00 -- never had a code at all)
-    {"Paddles (both)",     0x03, 0x03, 0xFF, 0, 0, 0, 0, 6},   // byte 6 = up+down pressed together (MQB was 0x00)
-    {"Horn",               0x01, 0x01, 0xFF, 0, 0, 0, 0, 7},   // byte 7 = horn line grounded (MQB was 0x00)
+    {"Previous",           0x03, 0x03, 0,    0, 0},   // byte 0 bit 0   (MQB was 0x16, verified)
+    {"Next",               0x02, 0x02, 0,    1, 0},   // byte 0 bit 1   (MQB was 0x15, verified)
+    {"Voice/Mic",          0x1A, 0x1A, 0,    2, 0},   // byte 0 bit 2   (MQB was 0x19, verified)
+    {"Phone",              0x1A, 0x1A, 0,    3, 0},   // byte 0 bit 3   (MQB was 0x1C, unverified)
+    {"Return",             0x29, 0x29, 0,    4, 0},   // byte 0 bit 4   (MQB was 0x23, verified)
+    {"Up",                 0x22, 0x22, 0,    5, 30},  // byte 0 bit 5   (MQB was 0x04, verified)
+    {"Down",               0x23, 0x23, 0,    6, 60},  // byte 0 bit 6   (MQB was 0x05, verified)
+    {"Source -",            0x09, 0x09, 0,    7, 0},   // byte 0 bit 7   (MQB was 0x03, verified)
+    {"Source +",            0x0A, 0x0A, 1,    0, 0},   // byte 1 bit 0   (MQB was 0x02, verified)
+    {"OK",                 0x28, 0x28, 1,    1, 0},   // byte 1 bit 1   (MQB was 0x07, verified)
+    {"Volume +",            0x06, 0x06, 1,    2, 20},  // byte 1 bit 2   (MQB was 0x10, verified)
+    {"Volume -",            0x07, 0x07, 1,    3, 10},  // no CAN output  (MQB was 0x11, verified)
+    {"Voice/Mic ACC",      0x2B, 0x2B, 1,    4, 0},   // no CAN output  (MQB was 0x0C, unverified)
+    {"Voice/Mic ACC2",     0x42, 0x42, 1,    5, 0},   // no CAN output  (MQB was 0x0C, unverified)
+    {"Paddle +",  0x1E, 0x1E, 1,    6, 0},   // no CAN output  (MQB was 0x00 -- never had a code at all)
+    {"Paddle -", 0x1F, 0x1F, 1,    7, 0},   // no CAN output  (MQB was 0x00 -- never had a code at all)
+    {"Paddles (both)", 0x03, 0x03, 0xFF, 0, 0, 0, 0, 6},   // byte 6 = up+down pressed together (MQB was 0x00)
+    {"Horn",           0x01, 0x01, 0xFF, 0, 0, 0, 0, 7},   // byte 7 = horn line grounded (MQB was 0x00)
 };
 size_t buttonMappingCount = 18;
 
@@ -104,6 +105,10 @@ volatile uint8_t  charismaProgram      = 1;
 volatile uint32_t charismaPressMs      = 0;
 
 volatile uint16_t canBitrateKbit = 500;
+volatile uint8_t  canOutputMode  = CAN_MODE_FORBES;
+volatile bool     canVwIgnition  = false;
+volatile uint8_t  vwRadioCode    = 0;
+volatile uint32_t vwRadioUntilMs = 0;
 volatile uint16_t canBroadcastId = canButtonID;
 volatile bool canBroadcastEnabled = true;
 volatile bool paddlesEnabled = false;
@@ -168,6 +173,31 @@ uint8_t lastAccInFrame[8] = {0};
 uint8_t lastTempInFrame[8] = {0};
 uint8_t lastAccInLen = 0;
 uint8_t lastTempInLen = 0;
+volatile uint8_t  wheelTempRaw = 0;
+volatile uint8_t  wheelTempMin = 0xFF;
+volatile uint8_t  wheelTempMax = 0x00;
+volatile uint8_t  wheelTempSrc = WHEEL_TEMP_SRC_NONE;
+volatile uint8_t  wheelHeaterByte = 0xFF;
+volatile uint32_t wheelHeaterPressMs = 0;
+volatile uint8_t  heaterTempOffset   = 0;
+volatile uint32_t wheelTempMs  = 0;
+
+void noteWheelTemp(uint8_t raw, uint8_t src)
+{
+  if (src != wheelTempSrc)  // another wheel / profile: start the range again
+  {
+    wheelTempMin = 0xFF;
+    wheelTempMax = 0x00;
+    wheelTempSrc = src;
+  }
+  wheelTempRaw = raw;
+  if (raw != 0xFF)
+  {
+    if (raw < wheelTempMin) wheelTempMin = raw;
+    if (raw > wheelTempMax) wheelTempMax = raw;
+  }
+  wheelTempMs = millis() | 1U;  // never 0 once seen
+}
 
 volatile bool learnActive = false;
 volatile uint8_t learnTarget = LEARN_NONE;
@@ -203,9 +233,28 @@ void logLine(const char* fmt, ...) {
   logWriteIndex++;
   portEXIT_CRITICAL(&logMux);
 
-  // Mirror to the serial monitor so the same lines show in the PlatformIO
-  // terminal, not just the web LIN Monitor page.
-  DEBUG("[LOG] %s", tmp);
+  // Mirror to the serial monitor (115200) so the same lines show in any serial
+  // terminal, not just the web LIN Monitor page. Up to V1.09 this went through
+  // DEBUG(), which is compiled out (enableDebug 0) — so a release build printed
+  // nothing at all over USB. Written as one pre-formatted block (no printf: the
+  // GRA task calls this on a 3 KB stack). Skipped while the SavvyCAN serial
+  // analyzer owns the port: text there would corrupt its binary GVRET stream.
+  if (!analyzerSerial) {
+    const size_t n = strlen(tmp);
+    char line[kLogLineLen + 8];
+    memcpy(line, "[LOG] ", 6);
+    memcpy(line + 6, tmp, n);
+    line[6 + n] = '\r';
+    line[7 + n] = '\n';
+    Serial.write(reinterpret_cast<const uint8_t*>(line), n + 8);
+  }
+}
+
+void clearLog() {
+  portENTER_CRITICAL(&logMux);
+  logWriteIndex = 0;
+  memset(logBuffer, 0, sizeof(logBuffer));
+  portEXIT_CRITICAL(&logMux);
 }
 
 volatile bool     analyzerMode               = false;
@@ -271,12 +320,55 @@ void logCanFrame(uint16_t id, const uint8_t* data, uint8_t len) {
   portEXIT_CRITICAL(&canLogMux);
 }
 
-volatile uint8_t  wheelProtocol = WHEEL_PROTOCOL_MQB;
+volatile uint8_t  wheelProtocol = WHEEL_PROTOCOL_PQ;
 volatile uint8_t  mqbActByte1   = 0xFF;
 volatile uint8_t  mqbActByte2   = 0x00;
 volatile uint8_t  mqbActByte3   = 0x00;
 
-volatile uint8_t  chassisProtocol = CHASSIS_PROTOCOL_MEB;
+volatile uint8_t  chassisProtocol = CHASSIS_PROTOCOL_PQ;
+
+CustomWheelConfig customWheel = {};
+
+// Defaults: a LIN 1.x wheel at 19200 answering one 8-byte frame 0x0E with its
+// code in byte 1 — i.e. "a VW-like wheel"; everything is meant to be changed.
+void resetCustomWheel() {
+  customWheel = {};
+  customWheel.version         = kCustomWheelVersion;
+  customWheel.baud            = 19200;
+  customWheel.checksum        = WHEEL_CHK_AUTO;
+  customWheel.decoder         = WHEEL_DEC_CODE_BYTE;
+  customWheel.codeByte        = 1;
+  customWheel.rollerByte      = 0xFF;
+  customWheel.btnId[0]        = linButtonID;
+  customWheel.btnId[1]        = 0xFF;
+  customWheel.btnLen[0]       = 0;
+  customWheel.btnLen[1]       = 0;
+  customWheel.lightId         = 0xFF;
+  customWheel.lightLen        = 4;
+  customWheel.lightBrightByte = 0xFF;
+  customWheel.lightBrightMax  = 0x7F;
+  customWheel.lightEveryMs    = 100;
+}
+
+// Clamp anything out of range (an edited export file, a corrupt blob).
+void sanitiseCustomWheel() {
+  CustomWheelConfig& c = customWheel;
+  if (c.baud != 9600 && c.baud != 10417 && c.baud != 19200) c.baud = 19200;
+  if (c.checksum > WHEEL_CHK_AUTO) c.checksum = WHEEL_CHK_AUTO;
+  if (c.decoder > WHEEL_DEC_BITS) c.decoder = WHEEL_DEC_CODE_BYTE;
+  if (c.codeByte > 7) c.codeByte = 1;
+  if (c.rollerByte > 7) c.rollerByte = 0xFF;
+  for (uint8_t i = 0; i < 2; i++) {
+    if (c.btnId[i] > 0x3B) c.btnId[i] = 0xFF;  // 0x3C-0x3F are diagnostic / reserved
+    if (c.btnLen[i] > 8) c.btnLen[i] = 0;
+  }
+  if (c.btnId[0] == 0xFF && c.btnId[1] != 0xFF) { c.btnId[0] = c.btnId[1]; c.btnLen[0] = c.btnLen[1]; c.btnId[1] = 0xFF; }
+  if (c.lightId > 0x3B) c.lightId = 0xFF;
+  if (c.lightLen < 1 || c.lightLen > 8) c.lightLen = 4;
+  if (c.lightBrightByte >= c.lightLen) c.lightBrightByte = 0xFF;
+  if (c.lightEveryMs < 100 || c.lightEveryMs > 2000) c.lightEveryMs = 100;
+  c.version = kCustomWheelVersion;
+}
 
 void loadPreferences() {
   size_t mapCount = preferences.getUInt("mapCount", buttonMappingCount);
@@ -287,6 +379,13 @@ void loadPreferences() {
     if (bytesExpected > 0 && bytesStored >= bytesExpected) {
       preferences.getBytes("mapBlob", buttonMappings, bytesExpected);
       buttonMappingCount = mapCount;
+      // V1.21: carByte lives in what used to be the struct's padding byte. A
+      // table saved before then has whatever happened to be there, so clear
+      // it once ("same byte as the wheel", the old behaviour); the next save
+      // sets "mapCarV" and from then on carByte is real data.
+      if (!preferences.isKey("mapCarV")) {
+        for (size_t i = 0; i < buttonMappingCount; i++) buttonMappings[i].carByte = 0;
+      }
     }
   }
   // Migration: maps saved before these rows existed won't contain them, so
@@ -311,6 +410,9 @@ void loadPreferences() {
       canBitrateKbit != 250 && canBitrateKbit != 500) {
     canBitrateKbit = 500;
   }
+  canOutputMode         = preferences.getUChar("canMode",     canOutputMode);
+  if (canOutputMode > CAN_MODE_MAX) canOutputMode = CAN_MODE_FORBES;
+  canVwIgnition         = preferences.getBool("canIgn",       canVwIgnition);
   paddlesEnabled        = preferences.getBool("paddles",      paddlesEnabled);
   useAuxLightSource     = preferences.getBool("auxLight",     useAuxLightSource);
   auxDimDutyPct10       = preferences.getUShort("auxDimDuty",    auxDimDutyPct10);
@@ -330,14 +432,25 @@ void loadPreferences() {
   linRotaryByteIndex    = preferences.getUChar("linRotByte",  linRotaryByteIndex);
   if (linRotaryByteIndex > 8) linRotaryByteIndex = 8;  // 8 = rotary disabled
   wheelProtocol         = preferences.getUChar("wheelProto",  wheelProtocol);
-  if (wheelProtocol > WHEEL_PROTOCOL_MEB) wheelProtocol = WHEEL_PROTOCOL_MQB;
+  if (wheelProtocol > WHEEL_PROTOCOL_MAX) wheelProtocol = WHEEL_PROTOCOL_PQ;
+  resetCustomWheel();
+  if (preferences.isKey("custWheel") &&
+      preferences.getBytesLength("custWheel") == sizeof(customWheel)) {
+    preferences.getBytes("custWheel", &customWheel, sizeof(customWheel));
+    if (customWheel.version != kCustomWheelVersion) {
+      resetCustomWheel();  // layout changed: start from defaults rather than misread it
+    }
+  }
+  sanitiseCustomWheel();
   mqbActByte1           = preferences.getUChar("mqbAct1",     mqbActByte1);
   mqbActByte2           = preferences.getUChar("mqbAct2",     mqbActByte2);
   mqbActByte3           = preferences.getUChar("mqbAct3",     mqbActByte3);
   chassisProtocol       = preferences.getUChar("chassisProto", chassisProtocol);
-  if (chassisProtocol > CHASSIS_PROTOCOL_MEB) chassisProtocol = CHASSIS_PROTOCOL_MEB;
+  if (chassisProtocol > CHASSIS_PROTOCOL_MAX) chassisProtocol = CHASSIS_PROTOCOL_MQB;
   charismaMode          = preferences.getUChar("chaMode",     charismaMode);
   if (charismaMode > CHARISMA_MODE_MAX) charismaMode = CHARISMA_MODE_OFF;
+  heaterTempOffset      = preferences.getUChar("heatOfs",     heaterTempOffset);
+  if (heaterTempOffset > HEATER_TEMP_OFFSET_MAX) heaterTempOffset = HEATER_TEMP_OFFSET_MAX;
   charismaButtonBit     = preferences.getUChar("chaBtnBit",   charismaButtonBit);
   if (charismaButtonBit != CHARISMA_BTN_TASTE2 &&
       charismaButtonBit != CHARISMA_BTN_ECO &&
@@ -363,9 +476,12 @@ void loadPreferences() {
 void savePreferences() {
   preferences.putUInt("mapCount",      (uint32_t)buttonMappingCount);
   preferences.putBytes("mapBlob",      buttonMappings, buttonMappingCount * sizeof(ButtonMapping));
+  preferences.putBool("mapCarV",       true);  // mapBlob's carByte is real data (V1.21)
   preferences.putBool("canBc",         canBroadcastEnabled);
   preferences.putUShort("canId",       canBroadcastId);
   preferences.putUShort("canKbit",     canBitrateKbit);
+  preferences.putUChar("canMode",      canOutputMode);
+  preferences.putBool("canIgn",        canVwIgnition);
   preferences.putBool("paddles",       paddlesEnabled);
   preferences.putBool("auxLight",      useAuxLightSource);
   preferences.putUShort("auxDimDuty",  auxDimDutyPct10);
@@ -383,11 +499,29 @@ void savePreferences() {
   preferences.putUChar("linBtnByte",   linButtonByteIndex);
   preferences.putUChar("linRotByte",   linRotaryByteIndex);
   preferences.putUChar("wheelProto",   wheelProtocol);
+  {
+    // Only write when changed: this runs every 5 s and NVS wear is real.
+    // Copied under stateMux: the web server writes it from another task.
+    // (savePreferences() runs from prefsTask and from API handlers, so the
+    // "last saved" copy is only an optimisation — a race just costs one write.)
+    static CustomWheelConfig saved = {};
+    static bool haveSaved = false;
+    CustomWheelConfig now;
+    portENTER_CRITICAL(&stateMux);
+    now = customWheel;
+    portEXIT_CRITICAL(&stateMux);
+    if (!haveSaved || memcmp(&saved, &now, sizeof(saved)) != 0) {
+      preferences.putBytes("custWheel", &now, sizeof(now));
+      saved = now;
+      haveSaved = true;
+    }
+  }
   preferences.putUChar("mqbAct1",      mqbActByte1);
   preferences.putUChar("mqbAct2",      mqbActByte2);
   preferences.putUChar("mqbAct3",      mqbActByte3);
   preferences.putUChar("chassisProto", chassisProtocol);
   preferences.putUChar("chaMode",      charismaMode);
+  preferences.putUChar("heatOfs",      heaterTempOffset);
   preferences.putUChar("chaBtnBit",    charismaButtonBit);
   preferences.putUChar("chaProgN",     charismaProgramCount);
   preferences.putUChar("chaParts",     charismaParticipants);
